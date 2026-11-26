@@ -396,10 +396,14 @@ const READY_SECONDS = 3;
 const FREEZE_SECONDS = 1; // newly-tagged player can't move
 // Game modes for the main game: classic tag (IT when the clock runs out loses), hot potato
 // (holding the potato when its fuse runs out knocks you out; last one standing wins),
-// infection (anyone tagged joins the IT team; survivors win if the clock runs out, IT wins
-// if everyone is caught) or team tag (red vs blue, each with its own IT; the team that tags
+// infection (anyone tagged joins the IT team; points for surviving and catching, most points
+// wins) or team tag (red vs blue, each with its own IT; the team that tags
 // the most opponents wins). Free roam isn't one of these: it runs in its own sessions.
 const MODES = ['classic', 'potato', 'infection', 'team'];
+// Infection scoring. Survival points are prorated by the share of the round you stayed free,
+// so they mean the same at any round length. The sweep bonus goes to the original IT when
+// everyone is caught, and is big enough that a late-caught chaser rarely outscores them.
+const INFECT_POINTS = { survive: 100, finish: 50, catch: 20, sweep: 150 };
 const TEAMS = ['red', 'blue'];
 const TEAM_MIN_PLAYERS = 4;
 const TEAM_IMMUNE_SECONDS = 2; // team tag: after the freeze wears off, so one IT can't farm the same runner
@@ -563,6 +567,7 @@ function roomMessage(r) {
     loserId: r.loserId,
     loserName: r.loserName,
     teamWin: r.teamWin,
+    infectPoints: INFECT_POINTS,
     winnerId: r.winnerId,
     winnerName: r.winnerName,
     its: r.its,
@@ -870,25 +875,39 @@ function endRound(r, { loser = null, winner = null } = {}) {
       .sort((a, b) => (b === winner) - (a === winner) || b.outOrder - a.outOrder)
       .map((p, i) => ({ id: p.id, name: p.name, char: p.char, place: i + 1, itTime: Math.round(p.itTime * 10) / 10, tags: p.tags }));
   } else if (r.mode === 'infection') {
-    // Survivors win if anyone is left when the clock runs out; otherwise IT's patient zero does
+    // Everyone scores: time survived, a bonus for lasting the whole round, and catches made
+    // (so it's worth chasing once you're caught). Most points wins; ties share a place.
     const survivors = played.filter((p) => !p.infected);
     const zero = r.players.get(r.itId);
+    const elapsed = Math.max(0, nowSec() - r.playStartedAt);
     r.teamWin = survivors.length ? 'survivors' : 'it';
-    const winners = survivors.length ? survivors : zero ? [zero] : [];
-    for (const p of winners) wins.set(p.name, (wins.get(p.name) ?? 0) + 1);
-    // Winners first, then whoever held out longest (patient zero was "caught" at 0s)
-    r.lastResults = played
-      .sort((a, b) => winners.includes(b) - winners.includes(a) || !b.infected - !a.infected || b.caughtAt - a.caughtAt || b.tags - a.tags)
-      .map((p) => ({
+    const P = INFECT_POINTS;
+    const rows = played.map((p) => {
+      const freeFor = p.infected ? p.caughtAt : elapsed;
+      const pts = {
+        survive: Math.round((P.survive * Math.min(freeFor, r.roundSeconds)) / r.roundSeconds),
+        finish: p.infected ? 0 : P.finish,
+        catch: p.tags * P.catch,
+        sweep: p === zero && !survivors.length ? P.sweep : 0,
+      };
+      return {
         id: p.id,
         name: p.name,
         char: p.char,
-        won: winners.includes(p),
         zero: p === zero,
         survived: !p.infected,
         caughtAt: Math.round(p.caughtAt * 10) / 10,
         tags: p.tags,
-      }));
+        pts,
+        points: pts.survive + pts.finish + pts.catch + pts.sweep,
+      };
+    });
+    for (const row of rows) {
+      row.place = 1 + rows.filter((o) => o.points > row.points).length;
+      row.won = row.place === 1;
+      if (row.won) wins.set(row.name, (wins.get(row.name) ?? 0) + 1);
+    }
+    r.lastResults = rows.sort((a, b) => a.place - b.place || b.survived - a.survived || b.caughtAt - a.caughtAt);
   } else {
     r.loserId = loser?.id ?? null;
     r.loserName = loser?.name ?? null;

@@ -288,7 +288,7 @@
       : potato
         ? "Don't be holding the <strong>potato</strong> when it blows. Last one standing wins!"
         : infection
-          ? 'Get tagged and you join <strong>IT</strong>. Survive the clock to win, or IT wins by catching everyone!'
+          ? 'Get tagged and you join <strong>IT</strong>. Score points for surviving and for catching others. Most points wins!'
         : team
           ? '<strong>Red vs blue</strong>, each with its own IT. The team that tags the most of the other team wins!'
           : 'Whoever is <strong>IT</strong> when the clock runs out loses.';
@@ -352,21 +352,20 @@
           $('#endSub').textContent = mine && mine !== room.winnerTeam ? `${tally} · Better luck next round.` : tally;
         }
       } else if (infection) {
-        const mine = room.results?.find((r) => r.id === myId);
-        const survivors = (room.results || []).filter((r) => r.survived);
-        if (room.teamWin === 'it') {
-          const zero = room.results?.find((r) => r.zero);
-          featured = playerInfo(zero?.id);
-          $('#endTitle').textContent = zero?.id === myId ? 'You caught everyone! 🦠🎉' : 'IT caught everyone! 🦠';
-          $('#endSub').textContent = zero ? `${zero.id === myId ? 'You' : zero.name} started it, so ${zero.id === myId ? 'you win' : 'they win'}.` : '';
-        } else {
-          featured = playerInfo(survivors.length === 1 ? survivors[0].id : null);
-          const names = survivors.map((r) => (r.id === myId ? 'you' : r.name)).sort((a, b) => (b === 'you') - (a === 'you'));
-          if (names.length > 1) names.push(`and ${names.pop()}`);
-          if (mine?.survived) $('#endTitle').textContent = survivors.length === 1 ? 'Last survivor — you win! 🎉' : 'You survived — you win! 🎉';
-          else $('#endTitle').textContent = survivors.length === 1 ? `${survivors[0].name} is the last survivor! 🏃` : 'The survivors win! 🏃';
-          $('#endSub').textContent = survivors.length > 1 ? `Still free: ${names.join(names.length > 2 ? ', ' : ' ')}.` : mine ? 'Better luck next round.' : '';
-        }
+        const rows = room.results || [];
+        const mine = rows.find((r) => r.id === myId);
+        const top = rows.filter((r) => r.place === 1);
+        const zero = rows.find((r) => r.zero);
+        const survivors = rows.filter((r) => r.survived).length;
+        featured = playerInfo(top.length === 1 ? top[0].id : null);
+        const pts = (n) => `${n} point${n === 1 ? '' : 's'}`;
+        if (mine?.won) $('#endTitle').textContent = top.length > 1 ? `You tied for 1st with ${pts(mine.points)}! 🎉` : `You win with ${pts(mine.points)}! 🎉`;
+        else if (top.length > 1) $('#endTitle').textContent = `${top.slice(0, -1).map((r) => r.name).join(', ')} & ${top.at(-1).name} tie for 1st! 🦠`;
+        else $('#endTitle').textContent = top.length ? `${top[0].name} wins with ${pts(top[0].points)}! 🦠` : 'Round over! 🦠';
+        const how = room.teamWin === 'it'
+          ? `Everyone was caught${zero ? `, so ${zero.id === myId ? 'you get' : `${zero.name} gets`} the sweep bonus` : ''}.`
+          : `${survivors} survivor${survivors === 1 ? '' : 's'} made it to the end.`;
+        $('#endSub').textContent = mine && !mine.won ? `${how} You came ${ordinal(mine.place)} with ${pts(mine.points)}.` : how;
       } else if (potato) {
         featured = playerInfo(room.winnerId);
         const myPlace = room.results?.find((r) => r.id === myId)?.place;
@@ -465,7 +464,8 @@
     const team = teamMode();
     const statLabel = potato ? 'Place' : infection ? 'Caught' : team ? 'Team' : 'Time as IT';
     const tagLabel = potato ? 'Passes' : infection ? 'Catches' : 'Tags';
-    for (const label of ['', 'Player', statLabel, tagLabel, '🏆']) {
+    const labels = infection ? ['', 'Player', 'Place', statLabel, tagLabel, 'Points', '🏆'] : ['', 'Player', statLabel, tagLabel, '🏆'];
+    for (const label of labels) {
       const th = document.createElement('th');
       th.textContent = label;
       head.append(th);
@@ -482,14 +482,29 @@
         cell.textContent = `${TEAM_STYLE[r.team]?.emoji ?? ''} ${TEAM_STYLE[r.team]?.name ?? ''}${r.it ? ' · IT' : ''}`;
         cell.style.color = TEAM_STYLE[r.team]?.main ?? ''; // the results card is white
       } else {
+        if (infection) tr.insertCell().textContent = ordinal(r.place);
         tr.insertCell().textContent = potato ? ordinal(r.place)
-          : infection ? (r.survived ? 'Survived' : r.zero ? 'Started IT' : `at ${r.caughtAt.toFixed(1)}s`)
+          : infection ? (r.survived ? 'Survived' : r.zero ? 'First IT' : `${r.caughtAt.toFixed(1)}s`)
             : `${r.itTime.toFixed(1)}s`;
       }
       tr.insertCell().textContent = r.tags;
+      if (infection) {
+        const cell = tr.insertCell();
+        cell.textContent = r.points;
+        const { survive, finish, catch: caught, sweep } = r.pts;
+        cell.title = [`${survive} survival`, finish && `${finish} made it to the end`, caught && `${caught} catches`, sweep && `${sweep} sweep bonus`].filter(Boolean).join(' + ');
+      }
       tr.insertCell().textContent = playerInfo(r.id)?.wins ?? '–';
     }
     box.append(table);
+    const P = room.infectPoints;
+    if (infection && P) {
+      // How the points add up, so the ranking never feels arbitrary
+      const note = document.createElement('p');
+      note.className = 'results-note';
+      note.textContent = `Up to ${P.survive} for time survived · +${P.finish} for making it to the end · +${P.catch} per catch · +${P.sweep} for the first IT if everyone is caught`;
+      box.append(note);
+    }
   }
 
   const MODES = [['classic', 'Classic tag'], ['potato', 'Hot potato 🥔'], ['infection', 'Infection 🦠'], ['team', 'Team tag 🔴🔵'], ['free', 'Free roam 🌿']];
