@@ -384,6 +384,9 @@ body.touch .touch-hint { display: inline; }
 
 /* Game mode picker */
 .mode-picker { margin-top: 16px; }
+/* Four modes: a 2×2 grid on a narrow card, one row when there's room */
+#modeOptions { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+#modeOptions button { white-space: nowrap; }
 
 /* Seconds pickers (round length, hot potato fuse): a tall +/- stepper */
 .seconds-picker { margin-top: 16px; display: flex; flex-direction: column; align-items: center; }
