@@ -470,6 +470,8 @@ body.touch .touch-hint { display: inline; }
 }
 #followBtn:active:not(:disabled) { transform: scale(0.95); box-shadow: none; }
 #results tr.winner td { background: #fff9db; color: #a26a00; }
+#results td:nth-child(n + 3) { white-space: nowrap; }
+#results .results-note { margin: 6px 0 0; font-size: 0.72rem; color: var(--muted); }
 
 /* Free roam: the lobby's session list, and the in-game leave button */
 .roam-panel { margin-top: 16px; }
