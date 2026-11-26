@@ -53,7 +53,8 @@ Scripts load in this order: `characters.js`, `maps.js`, `music.js`, `client.js`.
 - **Hot potato** (`mode === 'potato'`): `phaseEndsAt` is when the fuse blows.
   - Each tag resets it.
   - `explodePotato()` marks the holder `out` and hands the potato to the nearest survivor with a 3s freeze (`handOff`, snapshot field `ho`).
-  - Both modes finish in `endRound()`.
+- **Team tag** (`mode === 'team'`, at least `TEAM_MIN_PLAYERS`): `startRound` gives each player `p.team` (`'red'`/`'blue'`) and sets `r.its` (`{ red, blue }`, each team's IT) and `r.score`; `r.itId` stays `null`. `checkTeamTags` lets each IT score on the other team's runners (ITs can't tag each other); a tagged runner is frozen, then immune. The snapshot carries `its` and `sc`, the `room` message `its`, `score`, `winnerTeam` and each player's `team`. On the client, use `isItPlayer(state, p)` rather than comparing with `state.itId`.
+  - All modes finish in `endRound()`.
 - **Player sets:**
   - `activePlayers()` excludes `waiting` players (who joined mid-round) and `out` players (knocked out).
   - Only active players are stepped and appear in snapshots.

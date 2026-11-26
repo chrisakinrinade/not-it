@@ -288,7 +288,8 @@ body.touch .touch-hint { display: inline; }
 /* Lobby labels and the mode picker's segmented control */
 .round-label { display: block; font-size: 0.8rem; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
 .segmented {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr 1fr; /* modes in rows of two */
   gap: 4px;
   padding: 4px;
   background: #eef1f7;
@@ -303,6 +304,7 @@ body.touch .touch-hint { display: inline; }
   color: var(--muted);
   box-shadow: none;
 }
+.segmented button:last-child:nth-child(odd) { grid-column: span 2; } /* an odd one out fills its row */
 .segmented button:active:not(:disabled) { transform: none; box-shadow: none; }
 .segmented button[aria-checked="true"] {
   background: #fff;
