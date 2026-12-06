@@ -461,6 +461,10 @@ const server = http.createServer((req, res) => {
     res.writeHead(400);
     return res.end();
   }
+  if (urlPath === '/healthz') {
+    res.writeHead(200);
+    return res.end('ok');
+  }
   if (urlPath === '/') urlPath = '/index.html';
   const filePath = path.normalize(path.join(PUBLIC_DIR, urlPath));
   if (!filePath.startsWith(PUBLIC_DIR + path.sep)) {
