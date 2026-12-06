@@ -1344,6 +1344,7 @@ function tick(r) {
 let lastLoop = performance.now();
 let accumulator = 0;
 setInterval(() => {
+  if (shuttingDown) maybeExit();
   const n = performance.now();
   accumulator += Math.min(n - lastLoop, 250);
   lastLoop = n;
@@ -1428,10 +1429,12 @@ function handleMessage(ws, msg) {
     }
     case 'start':
       if (!canSet) return;
+      if (shuttingDown) return send(ws, { t: 'error', msg: RESTARTING_MSG });
       if (!startRound(main)) send(ws, { t: 'error', msg: main.mode === 'team' ? `Team tag needs at least ${TEAM_MIN_PLAYERS} players.` : 'Need at least 2 players to start.' });
       break;
     case 'restart':
       if (!main.players.has(ws.id) || main.phase !== 'ended') return;
+      if (shuttingDown) return send(ws, { t: 'error', msg: RESTARTING_MSG });
       if (!startRound(main)) toLobby(main);
       break;
     case 'lobby':
@@ -1529,11 +1532,46 @@ server.listen(PORT, '0.0.0.0', () => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Graceful shutdown
+// ---------------------------------------------------------------------------
+// On SIGTERM (docker stop, a Kubernetes rollout) or Ctrl+C, let the main game's round finish
+// instead of cutting players off: no new rounds start, and the server exits once the main game
+// is back in the lobby or has shown its results. The game loop calls maybeExit(), so every way a
+// round can end (clock, last one standing, players leaving) is covered. Free roam has no round
+// to wait for. Clients reconnect and rejoin on their own once the new server is up.
+const DRAIN_MAX_SECONDS = 200; // a hot potato round can outlast its clock; keep under the orchestrator's grace period
+const RESULTS_SECONDS = 5; // let players read the scoreboard before the connection drops
+const RESTARTING_MSG = 'The server is restarting for an update. Try again in a moment.';
 let shuttingDown = false;
-process.on('SIGTERM', () => {
+let exitScheduled = false;
+
+function exitNow() {
+  console.log('Exiting.');
+  for (const ws of wss.clients) ws.close(1012, 'Server restarting'); // 1012 = "service restart"
+  server.close(() => process.exit(0));
+  server.closeIdleConnections(); // idle keep-alive connections from page loads
+  setTimeout(() => process.exit(0), 3000).unref(); // in case a client never finishes closing
+}
+
+function maybeExit() {
+  if (exitScheduled) return;
+  const phase = mainRoom.phase;
+  if (phase !== 'lobby' && phase !== 'ended') return;
+  exitScheduled = true;
+  setTimeout(exitNow, phase === 'ended' ? RESULTS_SECONDS * 1000 : 0);
+}
+
+function beginShutdown(signal) {
+  if (shuttingDown) return exitNow(); // a second Ctrl+C skips the wait
   shuttingDown = true;
-  const exitNow = () => { server.close(); process.exit(0); };
-  if (mainRoom.phase === 'lobby' || mainRoom.phase === 'ended') return exitNow();
-  // ...otherwise call exitNow() from endRound() when shuttingDown is set
-  setTimeout(exitNow, 200_000).unref();
-});
+  console.log(`${signal} received: exiting after the current round (at most ${DRAIN_MAX_SECONDS}s).`);
+  if (mainRoom.phase === 'ready' || mainRoom.phase === 'playing') {
+    broadcast(mainRoom, { t: 'notice', msg: 'Update coming: the server restarts after this round.' });
+  }
+  setTimeout(exitNow, DRAIN_MAX_SECONDS * 1000).unref();
+  maybeExit();
+}
+
+process.on('SIGTERM', () => beginShutdown('SIGTERM'));
+process.on('SIGINT', () => beginShutdown('SIGINT'));
