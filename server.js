@@ -1528,3 +1528,11 @@ server.listen(PORT, '0.0.0.0', () => {
     }
   }
 });
+
+process.on('SIGTERM', () => {
+  console.log('SIGTERM received, closing server...');
+  server.close(() => {
+    console.log('All connections closed. Exiting.');
+    process.exit(0);
+  });
+});
