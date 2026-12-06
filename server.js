@@ -1531,8 +1531,11 @@ server.listen(PORT, '0.0.0.0', () => {
 
 process.on('SIGTERM', () => {
   console.log('SIGTERM received, closing server...');
+  for (const ws of wss.clients) ws.close(1012, 'Server restarting'); // 1012 = "service restart"
   server.close(() => {
     console.log('All connections closed. Exiting.');
     process.exit(0);
   });
+  server.closeIdleConnections(); // drop idle keep-alive HTTP connections from page loads
+  setTimeout(() => process.exit(0), 5000).unref(); // safety net if a client never finishes closing
 });
