@@ -52,6 +52,16 @@
   const worldOf = (map) => map?.world || world; // maps can be bigger than the default world
   const playerInfo = (id) => room.players.find((p) => p.id === id);
   const nameOf = (id) => playerInfo(id)?.name ?? '???';
+  // Team tag: red vs blue, each with its own IT
+  const TEAM_STYLE = {
+    red: { name: 'Red', emoji: '🔴', main: '#f03e3e', light: '#ff8787' },
+    blue: { name: 'Blue', emoji: '🔵', main: '#1c7ed6', light: '#74c0fc' },
+  };
+  const teamMode = () => room.mode === 'team';
+  const teamOf = (id) => playerInfo(id)?.team ?? null;
+  const otherTeam = (team) => (team === 'red' ? 'blue' : 'red');
+  // IT badge / arrow color: the IT's team color in team tag, red otherwise
+  const itColor = (id) => TEAM_STYLE[teamMode() && teamOf(id)]?.main ?? '#e03131';
 
   // ---------------------------------------------------------------------------
   // Networking
@@ -120,7 +130,15 @@
         break;
       }
       case 'tag':
-        if (room.mode === 'potato') {
+        if (teamMode()) {
+          const pts = `+1 ${TEAM_STYLE[m.team]?.emoji ?? ''}`;
+          if (m.to === myId) showToast(`${nameOf(m.from)} tagged you! ${pts}`);
+          else if (m.from === myId) showToast(`You tagged ${nameOf(m.to)}! ${pts}`);
+          else showToast(`${nameOf(m.from)} tagged ${nameOf(m.to)}! ${pts}`);
+        } else if (room.mode === 'infection') {
+          const left = m.left === 1 ? ' One survivor left!' : m.left > 1 ? ` ${m.left} survivors left.` : '';
+          showToast(m.to === myId ? "You've been caught — you're IT now! 🦠" : `${nameOf(m.from)} caught ${nameOf(m.to)}! 🦠${left}`);
+        } else if (room.mode === 'potato') {
           showToast(m.to === myId ? "You've got the potato! 🥔" : `${nameOf(m.from)} passed the potato to ${nameOf(m.to)}!`);
         } else {
           showToast(m.to === myId ? "You're IT! 🏃" : `${nameOf(m.from)} tagged ${nameOf(m.to)}!`);
@@ -262,11 +280,18 @@
     list.hidden = room.players.length === 0 || roamView;
 
     const potato = room.mode === 'potato';
+    const infection = room.mode === 'infection';
+    const team = teamMode();
+    const minPlayers = room.minPlayers ?? 2;
     $('#lobbySub').innerHTML = roamView
       ? 'Explore any map with <strong>no clock</strong> and nobody IT. Start a session or join one.'
       : potato
         ? "Don't be holding the <strong>potato</strong> when it blows. Last one standing wins!"
-        : 'Whoever is <strong>IT</strong> when the clock runs out loses.';
+        : infection
+          ? 'Get tagged and you join <strong>IT</strong>. Score points for surviving and for catching others. Most points wins!'
+        : team
+          ? '<strong>Red vs blue</strong>, each with its own IT. The team that tags the most of the other team wins!'
+          : 'Whoever is <strong>IT</strong> when the clock runs out loses.';
     renderModeOptions();
     const canEdit = joined && room.phase === 'lobby';
     roundPicker.render(room.roundSeconds ?? 60, room.roundRange || [10, 180], room.roundStep || 5, canEdit);
@@ -284,7 +309,7 @@
     $('#nameInput').disabled = full && !roamView;
     $('#leaveBtn').hidden = !joined || roamView;
     $('#startBtn').hidden = !joined || room.phase !== 'lobby' || roamView;
-    $('#startBtn').disabled = count < 2;
+    $('#startBtn').disabled = count < minPlayers;
     $('#roamNewBtn').hidden = !roamView;
     if (joined && !roamView) $('#lobbyError').hidden = true;
 
@@ -295,7 +320,7 @@
     } else if (room.phase !== 'lobby' && !joined) {
       status = full ? 'A round is in progress and the game is full.' : 'A round is in progress — join now to play in the next one.';
     } else if (full && !joined) status = 'Game is full.';
-    else if (count < 2) status = 'Waiting for at least 2 players…';
+    else if (count < minPlayers) status = team ? `Team tag needs at least ${minPlayers} players (${count} so far)…` : `Waiting for at least ${minPlayers} players…`;
     else if (!joined) status = `${count}/${maxPlayers} players — join to play!`;
     else status = `${count}/${maxPlayers} players — anyone can start the game.`;
     $('#lobbyStatus').textContent = status;
@@ -313,7 +338,35 @@
     $('#endOverlay').hidden = !ended;
     if (ended) {
       let featured; // whose face goes on the card
-      if (potato) {
+      if (team) {
+        const win = TEAM_STYLE[room.winnerTeam];
+        const sc = room.score || { red: 0, blue: 0 };
+        const tally = `${TEAM_STYLE.red.emoji} ${sc.red} – ${sc.blue} ${TEAM_STYLE.blue.emoji}`;
+        featured = room.winnerTeam ? playerInfo(room.its?.[room.winnerTeam]) : null;
+        if (!win) {
+          $('#endTitle').textContent = "It's a tie! 🤝";
+          $('#endSub').textContent = tally;
+        } else {
+          const mine = me && !me.waiting ? me.team : null;
+          $('#endTitle').textContent = mine === room.winnerTeam ? `${win.name} team wins — you win! ${win.emoji}🎉` : `${win.name} team wins! ${win.emoji}`;
+          $('#endSub').textContent = mine && mine !== room.winnerTeam ? `${tally} · Better luck next round.` : tally;
+        }
+      } else if (infection) {
+        const rows = room.results || [];
+        const mine = rows.find((r) => r.id === myId);
+        const top = rows.filter((r) => r.place === 1);
+        const zero = rows.find((r) => r.zero);
+        const survivors = rows.filter((r) => r.survived).length;
+        featured = playerInfo(top.length === 1 ? top[0].id : null);
+        const pts = (n) => `${n} point${n === 1 ? '' : 's'}`;
+        if (mine?.won) $('#endTitle').textContent = top.length > 1 ? `You tied for 1st with ${pts(mine.points)}! 🎉` : `You win with ${pts(mine.points)}! 🎉`;
+        else if (top.length > 1) $('#endTitle').textContent = `${top.slice(0, -1).map((r) => r.name).join(', ')} & ${top.at(-1).name} tie for 1st! 🦠`;
+        else $('#endTitle').textContent = top.length ? `${top[0].name} wins with ${pts(top[0].points)}! 🦠` : 'Round over! 🦠';
+        const how = room.teamWin === 'it'
+          ? `Everyone was caught${zero ? `, so ${zero.id === myId ? 'you get' : `${zero.name} gets`} the sweep bonus` : ''}.`
+          : `${survivors} survivor${survivors === 1 ? '' : 's'} made it to the end.`;
+        $('#endSub').textContent = mine && !mine.won ? `${how} You came ${ordinal(mine.place)} with ${pts(mine.points)}.` : how;
+      } else if (potato) {
         featured = playerInfo(room.winnerId);
         const myPlace = room.results?.find((r) => r.id === myId)?.place;
         if (room.winnerId === myId) {
@@ -344,7 +397,7 @@
         icon.height = 96 * dpr;
         paintIcon(icon, featured.char, 96);
       }
-      $('#restartBtn').disabled = count < 2;
+      $('#restartBtn').disabled = count < minPlayers;
     }
     renderResults();
 
@@ -361,7 +414,11 @@
     lastMusicPhase = musicPhase;
     if (musicPhase === 'ended') {
       const me = playerInfo(myId);
-      const won = room.mode === 'potato' ? room.winnerId === myId : !!me && !me.waiting && room.loserId !== myId;
+      const won =
+        room.mode === 'potato' ? room.winnerId === myId
+          : room.mode === 'infection' ? !!room.results?.find((r) => r.id === myId)?.won
+            : teamMode() ? !!me?.team && me.team === room.winnerTeam
+              : !!me && !me.waiting && room.loserId !== myId;
       Music.jingle(won);
     } else {
       Music.play(musicPhase);
@@ -403,7 +460,12 @@
     const table = document.createElement('table');
     const head = table.insertRow();
     const potato = room.mode === 'potato';
-    for (const label of ['', 'Player', potato ? 'Place' : 'Time as IT', potato ? 'Passes' : 'Tags', '🏆']) {
+    const infection = room.mode === 'infection';
+    const team = teamMode();
+    const statLabel = potato ? 'Place' : infection ? 'Caught' : team ? 'Team' : 'Time as IT';
+    const tagLabel = potato ? 'Passes' : infection ? 'Catches' : 'Tags';
+    const labels = infection ? ['', 'Player', 'Place', statLabel, tagLabel, 'Points', '🏆'] : ['', 'Player', statLabel, tagLabel, '🏆'];
+    for (const label of labels) {
       const th = document.createElement('th');
       th.textContent = label;
       head.append(th);
@@ -411,18 +473,41 @@
     for (const r of rows) {
       const tr = table.insertRow();
       if (r.id === room.loserId) tr.className = 'loser';
-      if (potato && r.place === 1) tr.className = 'winner';
+      if ((potato && r.place === 1) || r.won || (team && r.team === room.winnerTeam)) tr.className = 'winner';
       if (r.id === myId) tr.classList.add('me');
       tr.insertCell().append(iconCanvas(r.char, 28));
       tr.insertCell().textContent = r.id === myId ? `${r.name} (you)` : r.name;
-      tr.insertCell().textContent = potato ? ordinal(r.place) : `${r.itTime.toFixed(1)}s`;
+      if (team) {
+        const cell = tr.insertCell();
+        cell.textContent = `${TEAM_STYLE[r.team]?.emoji ?? ''} ${TEAM_STYLE[r.team]?.name ?? ''}${r.it ? ' · IT' : ''}`;
+        cell.style.color = TEAM_STYLE[r.team]?.main ?? ''; // the results card is white
+      } else {
+        if (infection) tr.insertCell().textContent = ordinal(r.place);
+        tr.insertCell().textContent = potato ? ordinal(r.place)
+          : infection ? (r.survived ? 'Survived' : r.zero ? 'First IT' : `${r.caughtAt.toFixed(1)}s`)
+            : `${r.itTime.toFixed(1)}s`;
+      }
       tr.insertCell().textContent = r.tags;
+      if (infection) {
+        const cell = tr.insertCell();
+        cell.textContent = r.points;
+        const { survive, finish, catch: caught, sweep } = r.pts;
+        cell.title = [`${survive} survival`, finish && `${finish} made it to the end`, caught && `${caught} catches`, sweep && `${sweep} sweep bonus`].filter(Boolean).join(' + ');
+      }
       tr.insertCell().textContent = playerInfo(r.id)?.wins ?? '–';
     }
     box.append(table);
+    const P = room.infectPoints;
+    if (infection && P) {
+      // How the points add up, so the ranking never feels arbitrary
+      const note = document.createElement('p');
+      note.className = 'results-note';
+      note.textContent = `Up to ${P.survive} for time survived · +${P.finish} for making it to the end · +${P.catch} per catch · +${P.sweep} for the first IT if everyone is caught`;
+      box.append(note);
+    }
   }
 
-  const MODES = [['classic', 'Classic tag'], ['potato', 'Hot potato 🥔'], ['free', 'Free roam 🌿']];
+  const MODES = [['classic', 'Classic tag'], ['potato', 'Hot potato 🥔'], ['infection', 'Infection 🦠'], ['team', 'Team tag 🔴🔵'], ['free', 'Free roam 🌿']];
 
   function renderModeOptions() {
     const box = $('#modeOptions');
@@ -804,7 +889,9 @@
 
   function cameraTargetId(state) {
     if (spectating && freeCam) return null;
-    return state.players.some((p) => p.id === myId) ? myId : state.itId;
+    if (state.players.some((p) => p.id === myId)) return myId;
+    // Spectating team tag: follow your own team's IT (or red's, if you're not on a team)
+    return teamMode() ? state.its?.[teamOf(myId) || 'red'] : state.itId;
   }
 
   function updateCamera(state, dt) {
@@ -853,15 +940,20 @@
     ctx.fillText(text, x, y);
   }
 
+  // On the IT team: whoever is IT, in infection anyone who's been caught, in team tag either team's IT
+  const isItPlayer = (state, p) =>
+    p.id === state.itId || (room.mode === 'infection' && !!p.inf) || (teamMode() && Object.values(state.its || {}).includes(p.id));
+
   function drawPlayers(state, time) {
     const world = worldOf(currentMap());
     const trapColors = themeFor(currentMap()).trap;
     // Draw IT last so it's always on top
-    const list = [...state.players].sort((a, b) => (a.id === state.itId) - (b.id === state.itId));
+    const list = [...state.players].sort((a, b) => isItPlayer(state, a) - isItPlayer(state, b));
     for (const p of list) {
       const info = playerInfo(p.id);
       if (!info) continue;
-      const isIt = p.id === state.itId;
+      const isIt = isItPlayer(state, p);
+      const team = teamMode() ? TEAM_STYLE[info.team] : null;
       const opts = {
         facing: p.f,
         time,
@@ -878,6 +970,14 @@
       if (p.iv > 0 && !isMe) continue;
       ctx.save();
       if (p.iv > 0) ctx.globalAlpha = 0.45;
+      if (team) {
+        // Team tag: a ring of team color underfoot
+        ctx.strokeStyle = team.main;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.ellipse(cx, feetY - 1, 21, 5, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       if (p.sp > 0) {
         // Speed boots: golden glow underfoot + speed lines when moving
         ctx.fillStyle = 'rgba(255, 224, 102, 0.5)';
@@ -939,12 +1039,12 @@
       ctx.font = '800 13px ui-rounded, system-ui, sans-serif';
       const half = ctx.measureText(label).width / 2 + 3;
       const lx = clamp(cx, half, world.width - half); // keep labels inside the world edges
-      drawLabel(label, lx, topY - 14, isMe ? '#ffe066' : '#ffffff');
+      drawLabel(label, lx, topY - 14, isMe ? '#ffe066' : team ? team.light : '#ffffff');
 
       if (isIt) {
         const bx = clamp(cx, 18, world.width - 18);
         const by = topY - 40 + Math.sin(time * 6) * 3;
-        ctx.fillStyle = '#e03131';
+        ctx.fillStyle = itColor(p.id);
         roundRectPath(ctx, bx - 16, by - 13, 32, 18, 7);
         ctx.fill();
         ctx.beginPath();
@@ -1232,8 +1332,9 @@
       const tx = dx > 0 ? (R - cx) / dx : dx < 0 ? (L - cx) / dx : Infinity;
       const ty = dy > 0 ? (B - cy) / dy : dy < 0 ? (T - cy) / dy : Infinity;
       const t = Math.min(tx, ty);
-      const isIt = p.id === state.itId;
+      const isIt = isItPlayer(state, p);
       const c = CHARACTERS[info.char % CHARACTERS.length];
+      const team = teamMode() ? TEAM_STYLE[info.team] : null;
       const pulse = isIt ? 1 + Math.sin(time * 8) * 0.08 : 1;
 
       ctx.save();
@@ -1242,7 +1343,7 @@
 
       ctx.save();
       ctx.rotate(Math.atan2(dy, dx));
-      ctx.fillStyle = isIt ? '#e03131' : c.dark;
+      ctx.fillStyle = isIt ? itColor(p.id) : team ? team.main : c.dark;
       ctx.beginPath();
       ctx.moveTo(31, 0);
       ctx.lineTo(17, -10);
@@ -1256,7 +1357,7 @@
       ctx.fillStyle = 'rgba(20, 26, 44, 0.75)';
       ctx.fill();
       ctx.lineWidth = 3;
-      ctx.strokeStyle = isIt ? '#e03131' : c.body;
+      ctx.strokeStyle = isIt ? itColor(p.id) : team ? team.light : c.body;
       ctx.stroke();
 
       ctx.save();
@@ -1324,6 +1425,14 @@
       ctx.fillRect(0, 0, view.width, view.height);
       const n = Math.max(1, Math.ceil(state.timeLeft));
       drawLabel(String(n), cx, 250, '#ffffff', 96);
+      if (teamMode()) {
+        const mine = teamOf(myId);
+        const style = TEAM_STYLE[mine];
+        if (!style) drawLabel('Red vs blue — get ready!', cx, 300, '#ffe066', 26);
+        else if (state.its?.[mine] === myId) drawLabel(`You're ${style.name}'s IT — tag the ${TEAM_STYLE[otherTeam(mine)].name}s!`, cx, 300, style.light, 26);
+        else drawLabel(`You're on ${style.name} — dodge ${nameOf(state.its?.[otherTeam(mine)])}!`, cx, 300, style.light, 26);
+        return;
+      }
       const itName = state.itId === myId ? 'You are' : `${nameOf(state.itId)} is`;
       const role = potato ? 'holding the potato' : 'IT';
       drawLabel(`${itName} ${role} — get ready!`, cx, 300, '#ffe066', 26);
@@ -1371,15 +1480,20 @@
     }
     ctx.restore();
     ctx.textBaseline = 'alphabetic';
-    if (potato) {
+    const infection = room.mode === 'infection';
+    if (potato || infection) {
+      // Players still in (hot potato) or survivors still free (infection)
+      const left = infection ? state.players.filter((p) => !p.inf).length : state.players.length;
       ctx.font = '800 15px ui-rounded, system-ui, sans-serif';
       ctx.textAlign = 'left';
-      ctx.fillStyle = 'rgba(20, 26, 44, 0.8)';
+      ctx.fillStyle = left === 1 && infection ? '#e03131' : 'rgba(20, 26, 44, 0.8)';
       roundRectPath(ctx, cx + 60, 18, 74, 28, 14);
       ctx.fill();
       ctx.fillStyle = '#fff';
-      ctx.fillText(`${state.players.length} left`, cx + 72, 37);
+      ctx.fillText(`${left} left`, cx + 72, 37);
     }
+
+    if (teamMode()) return drawTeamHud(state, time);
 
     // Who's IT
     const it = playerInfo(state.itId);
@@ -1396,8 +1510,52 @@
       ctx.textAlign = 'left';
       ctx.fillStyle = '#fff';
       const who = state.itId === myId ? 'YOU' : it.name;
-      ctx.fillText(`${potato ? '🥔' : 'IT:'} ${who}`, 50, 38, 124);
+      const team = state.players.filter((p) => p.inf).length;
+      const text = infection ? (team > 1 ? `🦠 IT team: ${team}` : `🦠 IT: ${who}`) : `${potato ? '🥔' : 'IT:'} ${who}`;
+      ctx.fillText(text, 50, 38, 124);
     }
+  }
+
+  // Team tag: the score next to the clock, and your team and role in the corner
+  function drawTeamHud(state, time) {
+    const cx = view.width / 2;
+    const sc = state.sc || { red: 0, blue: 0 };
+    ctx.font = '900 22px ui-rounded, system-ui, sans-serif';
+    ctx.textBaseline = 'middle';
+    for (const [team, x, align] of [['red', cx - 60, 'right'], ['blue', cx + 60, 'left']]) {
+      const style = TEAM_STYLE[team];
+      const w = 64;
+      ctx.fillStyle = style.main;
+      roundRectPath(ctx, align === 'right' ? x - w : x, 14, w, 36, 18);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(sc[team]), align === 'right' ? x - w / 2 : x + w / 2, 33);
+    }
+    ctx.textBaseline = 'alphabetic';
+
+    const mine = teamOf(myId);
+    const style = TEAM_STYLE[mine];
+    if (!style) return;
+    const itId = state.its?.[mine];
+    const it = playerInfo(itId);
+    ctx.fillStyle = 'rgba(20, 26, 44, 0.8)';
+    roundRectPath(ctx, 12, 12, 170, 40, 20);
+    ctx.fill();
+    ctx.strokeStyle = style.main;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    if (it) {
+      ctx.save();
+      ctx.translate(20, 15);
+      ctx.scale(0.62, 0.62);
+      drawCharacter(ctx, it.char, 0, 8, pSize.w, pSize.h, { facing: 1, time, it: true });
+      ctx.restore();
+    }
+    ctx.font = '800 15px ui-rounded, system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = style.light;
+    ctx.fillText(itId === myId ? `${style.name} · you're IT` : `${style.name} IT: ${it?.name ?? '–'}`, 50, 38, 124);
   }
 
   // Your power-ups (speed boots, invisibility, wings, shield) and trap slow

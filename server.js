@@ -394,10 +394,19 @@ const ROUND_STEP = 5;
 const START_ROUND_SECONDS = Number(process.env.ROUND_SECONDS) || 60;
 const READY_SECONDS = 3;
 const FREEZE_SECONDS = 1; // newly-tagged player can't move
-// Game modes for the main game: classic tag (IT when the clock runs out loses) or hot potato
-// (holding the potato when its fuse runs out knocks you out; last one standing wins).
-// Free roam isn't one of these: it runs in its own sessions, alongside the main game.
-const MODES = ['classic', 'potato'];
+// Game modes for the main game: classic tag (IT when the clock runs out loses), hot potato
+// (holding the potato when its fuse runs out knocks you out; last one standing wins),
+// infection (anyone tagged joins the IT team; points for surviving and catching, most points
+// wins) or team tag (red vs blue, each with its own IT; the team that tags
+// the most opponents wins). Free roam isn't one of these: it runs in its own sessions.
+const MODES = ['classic', 'potato', 'infection', 'team'];
+// Infection scoring. Survival points are prorated by the share of the round you stayed free,
+// so they mean the same at any round length. The sweep bonus goes to the original IT when
+// everyone is caught, and is big enough that a late-caught chaser rarely outscores them.
+const INFECT_POINTS = { survive: 100, finish: 50, catch: 20, sweep: 150 };
+const TEAMS = ['red', 'blue'];
+const TEAM_MIN_PLAYERS = 4;
+const TEAM_IMMUNE_SECONDS = 2; // team tag: after the freeze wears off, so one IT can't farm the same runner
 const FUSE_MIN = 5;
 const FUSE_MAX = 15;
 const FUSE_STEP = 1;
@@ -500,9 +509,14 @@ function createRoom({ id, free = false, mapId = 'meadow' }) {
     loserName: null,
     winnerId: null, // hot potato: last one standing
     winnerName: null,
+    its: null, // team tag: { red: id, blue: id }, each team's IT
+    score: null, // team tag: { red, blue } tags made this round
+    winnerTeam: null, // team tag: 'red' | 'blue' | null for a tie
     phaseEndsAt: 0, // end of the round (classic) or when the potato blows (hot potato)
     handoffUntil: 0, // hot potato: new holder frozen after a boom
     outCount: 0, // hot potato: how many have been knocked out this round
+    teamWin: null, // infection: 'survivors' or 'it' once the round ends
+    playStartedAt: 0, // when the current round's play began (after the countdown)
     lastResults: null, // per-player stats for the round that just ended
     powerup: null, // { x, y, kind } while one is on the map
     powerupSpotIndex: -1,
@@ -552,8 +566,14 @@ function roomMessage(r) {
     itId: r.itId,
     loserId: r.loserId,
     loserName: r.loserName,
+    teamWin: r.teamWin,
+    infectPoints: INFECT_POINTS,
     winnerId: r.winnerId,
     winnerName: r.winnerName,
+    its: r.its,
+    score: r.score,
+    winnerTeam: r.winnerTeam,
+    minPlayers: minPlayers(r),
     results: r.phase === 'ended' ? r.lastResults : null,
     players: [...r.players.values()].map((p) => ({
       id: p.id,
@@ -561,6 +581,7 @@ function roomMessage(r) {
       char: p.char,
       waiting: p.waiting,
       out: !!p.out, // knocked out of this hot potato round
+      team: p.team ?? null, // team tag only
       wins: wins.get(p.name) ?? 0,
     })),
   };
@@ -595,6 +616,8 @@ function snapshot(r) {
     phase: r.phase,
     timeLeft: r.phase === 'ended' || r.free ? 0 : Math.max(0, r.phaseEndsAt - t),
     itId: r.itId,
+    its: r.its,
+    sc: r.score,
     ho: Math.max(0, Math.round((r.handoffUntil - t) * 10) / 10), // hot potato hand-off countdown (s)
     // [index, x, y] for each moving platform
     pu: r.powerup, // { x, y, kind } or null
@@ -621,6 +644,7 @@ function snapshot(r) {
       dm: p.dashMode === 'slide' ? 1 : p.dashMode === 'air' ? 2 : 0,
       dc: p.dashes,
       cd: Math.max(0, Math.round((p.dashReadyAt - t) * 20) / 20), // dash cooldown left (s)
+      inf: p.infected ? 1 : 0, // infection: on the IT team
     })),
   };
 }
@@ -753,19 +777,44 @@ function updatePowerup(r, active, t) {
   }
 }
 
+function minPlayers(r) {
+  return r.mode === 'team' ? TEAM_MIN_PLAYERS : 2;
+}
+
 function startRound(r) {
-  const list = [...r.players.values()];
-  if (list.length < 2) return false;
-  const spawns = shuffle(mapOf(r).spawns.slice());
-  list.forEach((p, i) => {
+  const list = shuffle([...r.players.values()]);
+  if (list.length < minPlayers(r)) return false;
+  let spawns = shuffle(mapOf(r).spawns.slice());
+  for (const p of list) {
     p.waiting = false;
     p.out = false;
     p.outOrder = 0;
+    p.infected = false;
+    p.caughtAt = 0;
     p.itTime = 0;
     p.tags = 0;
-    resetBody(r, p, spawns[i]);
-  });
-  r.itId = pickRandom(list).id;
+    p.team = null;
+  }
+  r.its = null;
+  r.score = null;
+  r.winnerTeam = null;
+  if (r.mode === 'team') {
+    // Random teams, alternating from a random side so either one can get the odd player.
+    // Red starts on the left half of the spawns and blue on the right.
+    const first = Math.floor(Math.random() * 2);
+    list.forEach((p, i) => { p.team = TEAMS[(i + first) % 2]; });
+    const byX = mapOf(r).spawns.slice().sort((a, b) => a - b);
+    const reds = list.filter((p) => p.team === 'red');
+    const blues = list.filter((p) => p.team === 'blue');
+    list.splice(0, list.length, ...reds, ...blues);
+    spawns = [...byX.slice(0, reds.length), ...byX.slice(-blues.length)];
+    r.its = Object.fromEntries(TEAMS.map((team) => [team, pickRandom(list.filter((p) => p.team === team)).id]));
+    r.score = { red: 0, blue: 0 };
+  }
+  list.forEach((p, i) => resetBody(r, p, spawns[i]));
+  r.itId = r.mode === 'team' ? null : pickRandom(list).id;
+  if (r.mode === 'infection') r.players.get(r.itId).infected = true; // patient zero
+  r.teamWin = null;
   r.loserId = null;
   r.loserName = null;
   r.winnerId = null;
@@ -791,18 +840,33 @@ function toLobby(r) {
   r.loserName = null;
   r.winnerId = null;
   r.winnerName = null;
+  r.teamWin = null;
+  r.its = null;
+  r.score = null;
+  r.winnerTeam = null;
   for (const p of r.players.values()) {
     p.waiting = false;
     p.out = false;
+    p.infected = false;
+    p.team = null;
   }
   broadcastRoom(r);
 }
 
 // Classic: `loser` is whoever was IT. Hot potato: `winner` is the last one standing.
-function endRound(r, { loser = null, winner = null }) {
+// Team tag: the team with more tags wins (a tie has no winner).
+function endRound(r, { loser = null, winner = null } = {}) {
   r.phase = 'ended';
   const played = [...r.players.values()].filter((p) => !p.waiting);
-  if (r.mode === 'potato') {
+  if (r.mode === 'team') {
+    const { red, blue } = r.score;
+    r.winnerTeam = red > blue ? 'red' : blue > red ? 'blue' : null;
+    for (const p of played) if (p.team === r.winnerTeam) wins.set(p.name, (wins.get(p.name) ?? 0) + 1);
+    // Winning team first, then by tags made
+    r.lastResults = played
+      .map((p) => ({ id: p.id, name: p.name, char: p.char, team: p.team, it: Object.values(r.its).includes(p.id), tags: p.tags }))
+      .sort((a, b) => (b.team === r.winnerTeam) - (a.team === r.winnerTeam) || (a.team === 'blue') - (b.team === 'blue') || b.tags - a.tags);
+  } else if (r.mode === 'potato') {
     r.winnerId = winner?.id ?? null;
     r.winnerName = winner?.name ?? null;
     if (winner) wins.set(winner.name, (wins.get(winner.name) ?? 0) + 1);
@@ -810,6 +874,40 @@ function endRound(r, { loser = null, winner = null }) {
     r.lastResults = played
       .sort((a, b) => (b === winner) - (a === winner) || b.outOrder - a.outOrder)
       .map((p, i) => ({ id: p.id, name: p.name, char: p.char, place: i + 1, itTime: Math.round(p.itTime * 10) / 10, tags: p.tags }));
+  } else if (r.mode === 'infection') {
+    // Everyone scores: time survived, a bonus for lasting the whole round, and catches made
+    // (so it's worth chasing once you're caught). Most points wins; ties share a place.
+    const survivors = played.filter((p) => !p.infected);
+    const zero = r.players.get(r.itId);
+    const elapsed = Math.max(0, nowSec() - r.playStartedAt);
+    r.teamWin = survivors.length ? 'survivors' : 'it';
+    const P = INFECT_POINTS;
+    const rows = played.map((p) => {
+      const freeFor = p.infected ? p.caughtAt : elapsed;
+      const pts = {
+        survive: Math.round((P.survive * Math.min(freeFor, r.roundSeconds)) / r.roundSeconds),
+        finish: p.infected ? 0 : P.finish,
+        catch: p.tags * P.catch,
+        sweep: p === zero && !survivors.length ? P.sweep : 0,
+      };
+      return {
+        id: p.id,
+        name: p.name,
+        char: p.char,
+        zero: p === zero,
+        survived: !p.infected,
+        caughtAt: Math.round(p.caughtAt * 10) / 10,
+        tags: p.tags,
+        pts,
+        points: pts.survive + pts.finish + pts.catch + pts.sweep,
+      };
+    });
+    for (const row of rows) {
+      row.place = 1 + rows.filter((o) => o.points > row.points).length;
+      row.won = row.place === 1;
+      if (row.won) wins.set(row.name, (wins.get(row.name) ?? 0) + 1);
+    }
+    r.lastResults = rows.sort((a, b) => a.place - b.place || b.survived - a.survived || b.caughtAt - a.caughtAt);
   } else {
     r.loserId = loser?.id ?? null;
     r.loserName = loser?.name ?? null;
@@ -851,6 +949,29 @@ function explodePotato(r, t) {
   broadcastRoom(r);
 }
 
+// Infection: after `gone` leaves, keep both teams going. Returns true if that ended the round.
+function fixInfectionTeams(r, gone) {
+  const active = activePlayers(r);
+  const infected = active.filter((p) => p.infected);
+  if (infected.length === active.length && r.phase === 'playing') {
+    broadcast(r, { t: 'notice', msg: `${gone.name} left — everyone's been caught!` });
+    endRound(r, {});
+    return true;
+  }
+  if (!infected.length) {
+    // The whole IT team left: a random survivor becomes the new patient zero
+    const next = pickRandom(active);
+    next.infected = true;
+    next.caughtAt = Math.max(0, nowSec() - r.playStartedAt);
+    next.frozenUntil = nowSec() + FREEZE_SECONDS;
+    r.itId = next.id;
+    broadcast(r, { t: 'notice', msg: `${gone.name} left — ${next.name} is now IT! 🦠` });
+  } else if (gone.id === r.itId) {
+    r.itId = infected[0].id; // someone else on the IT team stands in as patient zero
+  }
+  return false;
+}
+
 // Main game: someone left (or disconnected)
 function removePlayer(id) {
   const r = mainRoom;
@@ -858,8 +979,25 @@ function removePlayer(id) {
   if (!p) return;
   r.players.delete(id);
   if (r.players.size === 0) return toLobby(r); // nobody left, e.g. everyone went off to free roam from the results
-  if (r.phase === 'ready' || r.phase === 'playing') {
+  if ((r.phase === 'ready' || r.phase === 'playing') && r.mode === 'team') {
     const active = activePlayers(r);
+    const left = TEAMS.find((team) => !active.some((o) => o.team === team));
+    if (left) {
+      broadcast(r, { t: 'notice', msg: `${p.name} left — the ${left} team is empty.` });
+      toLobby(r);
+      return;
+    }
+    if (r.its[p.team] === id) {
+      // Hand the team's IT role to a random teammate
+      const next = pickRandom(active.filter((o) => o.team === p.team));
+      r.its[p.team] = next.id;
+      next.frozenUntil = nowSec() + FREEZE_SECONDS;
+      next.immuneUntil = 0;
+      broadcast(r, { t: 'notice', msg: `${p.name} left — ${next.name} is ${p.team}'s IT now!` });
+    }
+  } else if (r.phase === 'ready' || r.phase === 'playing') {
+    const active = activePlayers(r);
+    if (r.mode === 'infection' && active.length >= 2 && fixInfectionTeams(r, p)) return;
     if (active.length < 2) {
       if (r.mode === 'potato' && active.length === 1 && r.outCount > 0) {
         broadcast(r, { t: 'notice', msg: `${p.name} left — ${active[0].name} is the last one standing!` });
@@ -870,7 +1008,7 @@ function removePlayer(id) {
       toLobby(r);
       return;
     }
-    if (id === r.itId) {
+    if (id === r.itId && r.mode !== 'infection') {
       const next = pickRandom(active);
       if (r.mode === 'potato' && r.phase === 'playing') {
         handOff(r, next, nowSec());
@@ -1087,7 +1225,67 @@ function overlaps(a, b) {
   return A.x < B.x + B.w && A.x + A.w > B.x && A.y < B.y + B.h && A.y + A.h > B.y;
 }
 
+// `p`'s shield pops instead of `it` tagging them, bouncing them away
+function blockTag(r, it, p, t) {
+  p.shield = false;
+  p.immuneUntil = t + SHIELD_GRACE;
+  const away = Math.sign(p.x - it.x) || -it.facing;
+  p.vx = away * SHIELD_BOUNCE;
+  p.dashMode = null;
+  broadcast(r, { t: 'block', from: it.id, to: p.id, x: Math.round(p.x + PLAYER_W / 2), y: Math.round(p.y + PLAYER_H / 2), hidden: t < p.cloakUntil });
+}
+
+// Infection: any IT player touching a survivor catches them, and they join the IT team
+function checkInfect(r, active, t) {
+  for (const it of active) {
+    if (!it.infected || t < it.frozenUntil) continue;
+    for (const p of active) {
+      if (p.infected || t < p.immuneUntil || !overlaps(it, p)) continue;
+      if (p.shield) {
+        blockTag(r, it, p, t);
+        continue;
+      }
+      p.infected = true;
+      p.caughtAt = t - r.playStartedAt;
+      p.frozenUntil = t + FREEZE_SECONDS;
+      p.dashMode = null;
+      p.vx = 0;
+      it.tags++;
+      const left = active.filter((q) => !q.infected).length;
+      broadcast(r, { t: 'tag', from: it.id, to: p.id, left });
+      if (!left) return endRound(r, {});
+    }
+  }
+}
+
+// Team tag: each IT scores by touching runners on the other team. ITs can't tag each other,
+// and a tagged runner stays on their team: they're frozen briefly, then can't be tagged again for a bit.
+function checkTeamTags(r, active, t) {
+  const itIds = Object.values(r.its);
+  for (const team of TEAMS) {
+    const it = r.players.get(r.its[team]);
+    if (!it || it.waiting || t < it.frozenUntil) continue;
+    for (const p of active) {
+      if (p.team === team || itIds.includes(p.id) || t < p.immuneUntil) continue;
+      if (!overlaps(it, p)) continue;
+      if (p.shield) {
+        blockTag(r, it, p, t); // no point scored
+        break;
+      }
+      r.score[team]++;
+      it.tags++;
+      p.frozenUntil = t + FREEZE_SECONDS;
+      p.immuneUntil = p.frozenUntil + TEAM_IMMUNE_SECONDS;
+      p.dashMode = null;
+      p.vx = 0;
+      broadcast(r, { t: 'tag', from: it.id, to: p.id, team, score: r.score });
+      break;
+    }
+  }
+}
+
 function checkTag(r, active, t) {
+  if (r.mode === 'team') return checkTeamTags(r, active, t);
   const it = r.players.get(r.itId);
   if (!it || it.waiting || t < it.frozenUntil) return;
   for (const p of active) {
@@ -1095,12 +1293,7 @@ function checkTag(r, active, t) {
     if (!overlaps(it, p)) continue;
     if (p.shield) {
       // The shield takes the hit: nobody changes roles and a hot potato fuse keeps burning
-      p.shield = false;
-      p.immuneUntil = t + SHIELD_GRACE;
-      const away = Math.sign(p.x - it.x) || -it.facing;
-      p.vx = away * SHIELD_BOUNCE;
-      p.dashMode = null;
-      broadcast(r, { t: 'block', from: it.id, to: p.id, x: Math.round(p.x + PLAYER_W / 2), y: Math.round(p.y + PLAYER_H / 2), hidden: t < p.cloakUntil });
+      blockTag(r, it, p, t);
       return;
     }
     r.itId = p.id;
@@ -1121,6 +1314,7 @@ function tick(r) {
   if (r.phase === 'ready' && t >= r.phaseEndsAt) {
     r.phase = 'playing';
     r.phaseEndsAt = t + (r.mode === 'potato' ? r.fuseSeconds : r.roundSeconds);
+    r.playStartedAt = t;
     broadcastRoom(r);
   }
   updatePlatforms(r, t);
@@ -1129,11 +1323,18 @@ function tick(r) {
   if (r.phase === 'playing') {
     updatePowerup(r, active, t);
     if (r.free) return; // free roam: no clock and nobody is IT
-    const it = r.players.get(r.itId);
-    if (it) it.itTime += DT;
-    checkTag(r, active, t);
+    if (r.mode === 'infection') {
+      checkInfect(r, active, t);
+      if (r.phase !== 'playing') return; // the last survivor was just caught
+    } else {
+      const it = r.players.get(r.itId);
+      if (it) it.itTime += DT;
+      checkTag(r, active, t);
+    }
     if (t >= r.phaseEndsAt) {
       if (r.mode === 'potato') explodePotato(r, t);
+      else if (r.mode === 'infection') endRound(r, {}); // survivors held out
+      else if (r.mode === 'team') endRound(r);
       else endRound(r, { loser: r.players.get(r.itId) });
     }
   }
@@ -1227,7 +1428,7 @@ function handleMessage(ws, msg) {
     }
     case 'start':
       if (!canSet) return;
-      if (!startRound(main)) send(ws, { t: 'error', msg: 'Need at least 2 players to start.' });
+      if (!startRound(main)) send(ws, { t: 'error', msg: main.mode === 'team' ? `Team tag needs at least ${TEAM_MIN_PLAYERS} players.` : 'Need at least 2 players to start.' });
       break;
     case 'restart':
       if (!main.players.has(ws.id) || main.phase !== 'ended') return;
@@ -1326,4 +1527,12 @@ server.listen(PORT, '0.0.0.0', () => {
       }
     }
   }
+});
+
+process.on('SIGTERM', () => {
+  console.log('SIGTERM received, closing server...');
+  server.close(() => {
+    console.log('All connections closed. Exiting.');
+    process.exit(0);
+  });
 });
