@@ -1529,13 +1529,11 @@ server.listen(PORT, '0.0.0.0', () => {
   }
 });
 
+let shuttingDown = false;
 process.on('SIGTERM', () => {
-  console.log('SIGTERM received, closing server...');
-  for (const ws of wss.clients) ws.close(1012, 'Server restarting'); // 1012 = "service restart"
-  server.close(() => {
-    console.log('All connections closed. Exiting.');
-    process.exit(0);
-  });
-  server.closeIdleConnections(); // drop idle keep-alive HTTP connections from page loads
-  setTimeout(() => process.exit(0), 5000).unref(); // safety net if a client never finishes closing
+  shuttingDown = true;
+  const exitNow = () => { server.close(); process.exit(0); };
+  if (mainRoom.phase === 'lobby' || mainRoom.phase === 'ended') return exitNow();
+  // ...otherwise call exitNow() from endRound() when shuttingDown is set
+  setTimeout(exitNow, 200_000).unref();
 });
