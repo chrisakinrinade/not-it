@@ -10,13 +10,13 @@ how the code works and how to change it safely.
 ```bash
 npm install && npm start          # http://localhost:3000
 PORT=3101 ROUND_SECONDS=5 npm start
-docker build -t tag-game . && docker run -d -p 3000:3000 --name tag-game tag-game
+docker build -t not-it . && docker run -d -p 3000:3000 --name not-it not-it
 ```
 
 - The only dependency is `ws`. There's no build step, no bundler and no test suite. The client is plain browser scripts.
 - After a server change, restart the server or container. After a client-only change, players just reload.
 - The Docker image copies the source at build time, so rebuild it after any change.
-- The owner normally runs the game in the `tag-game` container on **port 3000**. Never stop, restart or use that port for testing unless asked.
+- The owner normally runs the game in the `not-it` container on **port 3000**. Never stop, restart or use that port for testing unless asked.
 
 ## Files
 
